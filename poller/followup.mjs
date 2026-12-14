@@ -38,8 +38,9 @@ function followupPrompt(identifier, pr, links) {
 }
 
 // deps: { prFor(identifier) → {number,state,url,comments[]} | null, isWorking(session) → bool,
-//         resume(session, prompt, identifier) → newSession, stop(session), comment(issueId, body),
-//         link(session) → markdown, log(...) }
+//         resume(session, prompt, identifier) → newSession (resolves only once the prompt is delivered),
+//         stop(session), comment(issueId, body), link(session) → markdown, log(...), logErr(...),
+//         maxAttempts }
 async function followUp(issues, registry, deps, now = Date.now()) {
   const next = {};
   for (const issue of issues) {
@@ -59,16 +60,22 @@ async function followUp(issues, registry, deps, now = Date.now()) {
         .map((c) => `Linear comment: ${String(c.body || '').replace(/\s+/g, ' ').slice(0, 300)}`),
     ];
     if (!links.length || deps.isWorking(rec.session)) { next[issue.id] = rec; continue; }
+    const { resumeAttempts, ...settled } = rec;
     try {
-      const session = deps.resume(rec.session, followupPrompt(issue.identifier, pr?.number, links), issue.identifier);
-      next[issue.id] = { ...rec, session, seenAt: now };
+      const session = await deps.resume(rec.session, followupPrompt(issue.identifier, pr?.number, links), issue.identifier);
+      next[issue.id] = { ...settled, session, seenAt: now };
       deps.log(`${issue.identifier} resumed for ${links.length} new comment(s) — session ${session}`);
       try {
         await deps.comment(issue.id, `Resumed by cycler for new review comments — session ${deps.link(session)}.`);
       } catch (err) { deps.log(`${issue.identifier}: could not comment: ${err.message}`); }
     } catch (err) {
-      deps.log(`${issue.identifier}: follow-up resume failed, retrying next poll: ${err.message}`);
-      next[issue.id] = rec;
+      const attempts = (Number(resumeAttempts) || 0) + 1;
+      const max = deps.maxAttempts ?? 3;
+      const giveUp = attempts >= max;
+      (deps.logErr || deps.log)(`${issue.identifier}: follow-up resume failed (attempt ${attempts}/${max}), `
+        + `${giveUp ? 'giving up on these comments' : 'retrying next poll'}: ${err.message}`);
+      // Giving up marks these comments seen, so later ones are still delivered.
+      next[issue.id] = giveUp ? { ...settled, seenAt: now } : { ...rec, resumeAttempts: attempts };
     }
   }
   // Issues no longer delegated keep their record untouched: the list is paged, not authoritative.

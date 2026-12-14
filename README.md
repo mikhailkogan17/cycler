@@ -184,7 +184,7 @@ The hooks apply to Claude Code's native workflow; [portable Codex and DeepSeek H
 | Worked yesterday, 401 today | Linear tokens expire in 24h; the refresh needs `client_id` and `client_secret` |
 | Job loaded, nothing happens | `launchctl` addresses jobs by **label**; the plist filename has to match it |
 | Session stalls asking where `node` is | launchd's bare `PATH` — set `dispatch.path_prepend` |
-| The gate always passes | no `.claude/harness/gate.sh` and no lint/build/test script |
+| The gate reports `FAIL` although no check ran | no `.claude/harness/gate.sh` and no lint/build/test script — add one of them |
 
 ---
 
