@@ -1395,6 +1395,50 @@ function defaultResume(session, prompt, agent) {
   return session;
 }
 
+// `expect` exiting proves only that it typed; the prompt is delivered once the session's own transcript
+// holds it (GitHub #49: APL-117 and APL-81 logged "resumed" for text that never arrived).
+const DELIVERY_WAIT_MS = 60_000;
+
+// The agents listing may not hold a stopped session, and without its full sessionId there is no
+// transcript path. The job's state file has it.
+function jobLookup(session, jobsDir = join(homedir(), '.claude', 'jobs')) {
+  return JSON.parse(readFileSync(join(jobsDir, session, 'state.json'), 'utf8'));
+}
+
+function defaultDeliveryRead(session, agent) {
+  return readFileSync((agent && agent.linkScanPath) || transcriptFile(session, agent), 'utf8');
+}
+
+// A user entry written at or after `since` that holds `head`. The time bound matters: every follow-up
+// prompt for an issue starts with the same words.
+function promptLanded(transcript, head, since) {
+  const squash = (s) => String(s).replace(/\s+/g, ' ');
+  return String(transcript).split('\n').some((line) => {
+    let e;
+    try { e = JSON.parse(line); } catch { return false; }
+    return e?.type === 'user' && !e.isSidechain && !e.isMeta && Date.parse(e.timestamp) >= since
+      && squash(entryText(e)).includes(head);
+  });
+}
+
+async function resumeVerified(session, prompt, agent,
+  { send = defaultResume, read = defaultDeliveryRead, lookup = jobLookup, waitMs = DELIVERY_WAIT_MS, stepMs = 1000 } = {}) {
+  const since = Date.now();
+  const carried = await send(session, prompt, agent);
+  const head = String(prompt).replace(/\s+/g, ' ').trim().slice(0, 60);
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      // Looked up after the send, so a session it has just woken is seen.
+      const known = agent?.sessionId ? agent : { ...agent, ...lookup(session) };
+      if (promptLanded(read(session, known), head, since)) return carried;
+    } catch { /* no state file or transcript yet */ }
+    if (Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, stepMs));
+  }
+  throw new Error(`the prompt did not reach the transcript of session ${session} within ${waitMs / 1000}s`);
+}
+
 // The flags dispatch.command gives an issue, minus the binary, --background and the prompt.
 function configuredFlags(identifier, sessionName) {
   const argv = buildDispatchArgv({ identifier, title: '' }, '', sessionName).slice(1);
@@ -1619,8 +1663,8 @@ async function poll() {
     const next = await followUp(issues.nodes, reg, {
       prFor: defaultPrFor,
       isWorking: (id) => { const a = idsNow.get(id); return Boolean(a && isWorking(a)); },
-      resume: (id, prompt, identifier) => {
-        const session = defaultResume(id, prompt, idsNow.get(id) || { id, name: `[${identifier}] follow-up` });
+      resume: async (id, prompt, identifier) => {
+        const session = await resumeVerified(id, prompt, idsNow.get(id) || { id, name: `[${identifier}] follow-up` });
         // Watched like any run, so a usage limit still parks it. `followup` marks its closing turn as
         // the end of the job rather than a question: it answers feedback, it does not ask for any.
         const issue = issues.nodes.find((i) => i.identifier === identifier);
@@ -1633,6 +1677,8 @@ async function poll() {
       comment,
       link: (id) => sessionLink(id),
       log,
+      logErr,
+      maxAttempts: MAX_DISPATCH_ATTEMPTS,
     });
     writeFileSync(FOLLOW_PATH, JSON.stringify(next, null, 2));
   } catch (err) {
@@ -1722,7 +1768,7 @@ export { localTime, workflowFor, buildDispatchArgv, splitCommand, DEFAULT_DISPAT
   countRunningSessions, concurrencySlots, busySessionIds, parseLimitReset, cooldownRemaining,
   agentState, isWorking, findSessionByKey, liveSessionFor, parkForResume, resumeAfterLimit, resumePrompt, sendPromptArgv, configuredFlags, applyConfiguredFlags, remoteControlUrl, livenessVerdict, agentFor, isBlocked,
   classifyTranscript, reviewRunning, sessionLink, follow, findGhosts, reapGhosts, checkLiveness,
-  blockerKeys };
+  blockerKeys, resumeVerified, DELIVERY_WAIT_MS };
 
 // Run only when executed directly, not when imported.
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

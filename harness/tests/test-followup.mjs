@@ -67,7 +67,21 @@ await t('a failed resume keeps the record for the next poll', async () => {
   const c = { user: { login: 'h' }, created_at: at(5), body: 'x' };
   const { d } = deps({ resume: () => { throw new Error('boom'); }, prFor: () => ({ number: 1, state: 'OPEN', comments: [c] }) });
   const next = await followUp([issue()], reg(), d, T + 10);
-  assert.deepStrictEqual(next.i1, reg().i1);
+  assert.deepStrictEqual(next.i1, { ...reg().i1, resumeAttempts: 1 });
+});
+await t('retries stop at the attempt ceiling, and a success clears the counter', async () => {
+  const c = { user: { login: 'h' }, created_at: at(5), body: 'x' };
+  const prFor = () => ({ number: 1, state: 'OPEN', comments: [c] });
+  const errors = [];
+  const { d, calls } = deps({ resume: async () => { throw new Error('boom'); }, prFor, maxAttempts: 2, logErr: (m) => errors.push(m) });
+  const first = await followUp([issue()], reg(), d, T + 10);
+  assert.strictEqual(first.i1.seenAt, T);
+  const second = await followUp([issue()], first, d, T + 20);
+  assert.deepStrictEqual(second.i1, { ...reg().i1, seenAt: T + 20 });
+  assert.match(errors[1], /attempt 2\/2\), giving up/);
+  assert.strictEqual(calls.comment.length, 0);
+  const ok = await followUp([issue()], first, deps({ prFor }).d, T + 20);
+  assert.strictEqual(ok.i1.resumeAttempts, undefined);
 });
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
